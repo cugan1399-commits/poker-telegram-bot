@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<title>Poker Engine — тестовый стенд</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; background: #0f3d2e; color: #eee; padding: 20px; }
+  #join { max-width: 300px; }
+  input, button { font-size: 16px; padding: 8px; margin: 4px 0; }
+  button { cursor: pointer; }
+  #table { display: none; max-width: 600px; }
+  .board { font-size: 24px; letter-spacing: 4px; margin: 10px 0; padding: 10px; background: #0a2a20; border-radius: 8px; }
+  .player { padding: 8px; margin: 4px 0; border-radius: 6px; background: #164a37; }
+  .player.acting { outline: 2px solid gold; }
+  .player.folded { opacity: 0.4; }
+  .player.you { border-left: 4px solid gold; }
+  .actions button { margin-right: 6px; }
+  #log { font-size: 12px; background: #0a2a20; padding: 8px; height: 120px; overflow-y: auto; border-radius: 6px; white-space: pre-line; }
+  #err { color: #ff6666; min-height: 20px; }
+</style>
+</head>
+<body>
+
+<div id="join">
+  <h2>Poker Engine — тест</h2>
+  <p id="tgStatus" style="font-size:13px;opacity:0.8;"></p>
+  <input id="name" placeholder="Твоё имя (только для теста вне Telegram)" />
+  <br/>
+  <button onclick="join()">Присоединиться</button>
+</div>
+
+<div id="table">
+  <h3 id="street"></h3>
+  <div class="board" id="board"></div>
+  <div id="pots"></div>
+  <div id="players"></div>
+
+  <div class="actions" id="actions"></div>
+  <button onclick="send({type:'start'})">Начать раздачу</button>
+  <button onclick="send({type:'nextHand'})">Следующая раздача</button>
+
+  <div id="err"></div>
+  <h4>Лог</h4>
+  <div id="log"></div>
+</div>
+
+<script>
+let ws;
+let myId = null;
+let lastState = null;
+
+// Определяем, запущены ли мы реально внутри Telegram (а не просто как обычная веб-страница)
+const tg = window.Telegram && window.Telegram.WebApp;
+const insideTelegram = !!(tg && tg.initData);
+
+if (tg) {
+  tg.ready();
+  tg.expand();
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const statusEl = document.getElementById('tgStatus');
+  const nameInput = document.getElementById('name');
+  if (insideTelegram) {
+    const u = tg.initDataUnsafe?.user;
+    statusEl.textContent = u ? `Вход как ${u.first_name} (Telegram)` : 'Telegram определён';
+    nameInput.style.display = 'none';
+  } else {
+    statusEl.textContent = 'Открыто не из Telegram — локальный тестовый режим по имени';
+  }
+});
+
+function join() {
+  ws = new WebSocket(`ws://${location.host}`);
+  ws.onopen = () => {
+    if (insideTelegram) {
+      send({ type: 'join', initData: tg.initData });
+    } else {
+      const name = document.getElementById('name').value || 'Игрок';
+      send({ type: 'join', name });
+    }
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'state') {
+      myId = msg.youAre;
+      lastState = msg.state;
+      render();
+    } else if (msg.type === 'error') {
+      document.getElementById('err').textContent = msg.message;
+    }
+  };
+  document.getElementById('join').style.display = 'none';
+  document.getElementById('table').style.display = 'block';
+}
+
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+function render() {
+  const s = lastState;
+  document.getElementById('err').textContent = '';
+  document.getElementById('street').textContent = s.street ? `Улица: ${s.street}` : 'Ожидание игроков';
+  document.getElementById('board').textContent = (s.board || []).join(' ') || '—';
+  document.getElementById('pots').textContent = s.pots && s.pots.length
+    ? 'Банк: ' + s.pots.map(p => p.amount).join(' + ')
+    : '';
+
+  const playersDiv = document.getElementById('players');
+  playersDiv.innerHTML = '';
+  for (const p of (s.players || [])) {
+    const div = document.createElement('div');
+    div.className = 'player'
+      + (p.id === s.actionOn ? ' acting' : '')
+      + (p.folded ? ' folded' : '')
+      + (p.id === myId ? ' you' : '');
+    div.textContent = `${p.name}${p.id===myId ? ' (ты)' : ''} — стек: ${p.stack} | ставка: ${p.betThisStreet || 0} | карты: ${(p.holeCards||[]).join(' ')}`;
+    playersDiv.appendChild(div);
+  }
+
+  const actionsDiv = document.getElementById('actions');
+  actionsDiv.innerHTML = '';
+  if (s.actionOn === myId) {
+    const mkBtn = (label, fn) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.onclick = fn;
+      actionsDiv.appendChild(b);
+    };
+    mkBtn('Фолд', () => send({ type: 'action', action: 'fold' }));
+    mkBtn('Чек', () => send({ type: 'action', action: 'check' }));
+    mkBtn('Колл', () => send({ type: 'action', action: 'call' }));
+    mkBtn('Бет/Рейз до 10', () => send({ type: 'action', action: 'raise', amount: 10 }));
+    mkBtn('Олл-ин', () => send({ type: 'action', action: 'allin' }));
+  }
+
+  if (s.log) {
+    document.getElementById('log').textContent = s.log.join('\n');
+  }
+}
+</script>
+</body>
+</html>

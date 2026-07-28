@@ -1,0 +1,18 @@
+{
+  "name": "poker-engine",
+  "version": "0.2.0",
+  "description": "Демо покерного движка + тестовый WebSocket-стенд для Telegram Mini App",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test:hand": "node test-hand2.js",
+    "test:sidepot": "node test-sidepot.js",
+    "test:nexthand": "node test-nexthand2.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "ws": "^8.18.0"
+  },
+  "license": "ISC"
+}
