@@ -84,10 +84,28 @@ function Card({ cardStr, faceDown, small }) {
   const card = parseCard(cardStr);
   if (!card) return <div className={`card empty ${small ? "small" : ""}`} />;
   const isRed = RED_SUITS.has(card.suit);
+  const suitSymbol = SUITS[card.suit];
+  const isFaceCard = ['J', 'Q', 'K', 'A'].includes(card.rank);
+  
   return (
     <div className={`card face ${isRed ? "red" : "black"} ${small ? "small" : ""}`}>
-      <span className="rank">{card.rank}</span>
-      <span className="suit">{SUITS[card.suit]}</span>
+      {/* Верхний левый угол */}
+      <div className="card-corner top-left">
+        <span className="rank">{card.rank}</span>
+        <span className="suit">{suitSymbol}</span>
+      </div>
+      
+      {/* Центр карты */}
+      <div className="card-center">
+        <span className="big-suit">{suitSymbol}</span>
+        {isFaceCard && <span className="face-rank">{card.rank}</span>}
+      </div>
+      
+      {/* Нижний правый угол */}
+      <div className="card-corner bottom-right">
+        <span className="rank">{card.rank}</span>
+        <span className="suit">{suitSymbol}</span>
+      </div>
     </div>
   );
 }
@@ -232,28 +250,130 @@ export default function PokerTable() {
           color: var(--gold);
           text-shadow: 0 1px 2px rgba(0,0,0,0.8);
         }
-        .card {
-          width: 34px;
-          height: 48px;
-          border-radius: 5px;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          font-weight: 700;
-          font-size: 13px;
-          line-height: 1;
-          box-shadow: 0 2px 4px rgba(0,0,0,0.4);
-        }
-        .card.small { width: 22px; height: 31px; font-size: 9px; border-radius: 3px; }
-        .card.face { background: #fdfaf3; color: #1a1a1a; border: 1.5px solid var(--gold); }
-        .card.face.red { color: var(--red); }
-        .card.face .suit { font-size: 0.9em; }
-        .card.back {
-          background-image: url(${CARD_BACK_IMG});
-          background-size: cover;
-          background-position: center;
-        }
+/* ===== КАРТЫ - ОБНОВЛЕННЫЕ ===== */
+.card {
+  width: 44px;
+  height: 62px;
+  border-radius: 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+  position: relative; /* ВАЖНО: для позиционирования углов */
+  background: linear-gradient(145deg, #fdfaf3, #f0ece4);
+  border: 1.5px solid var(--gold);
+}
+
+.card.small {
+  width: 30px;
+  height: 42px;
+  font-size: 9px;
+}
+
+.card.face.red {
+  color: #d32f2f;
+}
+
+.card.face.black {
+  color: #1a1a1a;
+}
+
+/* Углы карты */
+.card-corner {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.card.small .card-corner {
+  font-size: 7px;
+}
+
+.card-corner.top-left {
+  top: 3px;
+  left: 4px;
+}
+
+.card-corner.bottom-right {
+  bottom: 3px;
+  right: 4px;
+  transform: rotate(180deg);
+}
+
+/* Центр карты */
+.card-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.big-suit {
+  font-size: 28px;
+  opacity: 0.9;
+}
+
+.card.small .big-suit {
+  font-size: 18px;
+}
+
+/* Для картинок (J, Q, K, A) */
+.face-rank {
+  font-size: 14px;
+  font-weight: 900;
+  margin-top: -2px;
+}
+
+.card.small .face-rank {
+  font-size: 9px;
+}
+
+/* Масть в углах */
+.card-corner .rank {
+  font-size: 1.1em;
+  font-weight: 800;
+}
+
+.card-corner .suit {
+  font-size: 0.8em;
+  margin-top: -1px;
+}
+
+.card.small .card-corner .rank {
+  font-size: 0.9em;
+}
+
+.card.small .card-corner .suit {
+  font-size: 0.7em;
+}
+
+/* Анимация появления карт */
+@keyframes dealCard {
+  from { 
+    transform: scale(0.5) rotate(5deg); 
+    opacity: 0; 
+  }
+  to { 
+    transform: scale(1) rotate(0deg); 
+    opacity: 1; 
+  }
+}
+
+.card.face, .card.back {
+  animation: dealCard 0.25s ease-out;
+}
         .card.empty { background: rgba(255,255,255,0.06); border: 1px dashed rgba(255,255,255,0.15); }
         .seat {
           position: absolute;
@@ -327,6 +447,100 @@ export default function PokerTable() {
           color: #1a1a1a;
         }
         .btn:active { transform: translateY(1px); }
+        /* Добавь это в конец блока <style> */
+
+/* Углы карты */
+.card-corner {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.card.small .card-corner {
+  font-size: 7px;
+}
+
+.card-corner.top-left {
+  top: 3px;
+  left: 4px;
+}
+
+.card-corner.bottom-right {
+  bottom: 3px;
+  right: 4px;
+  transform: rotate(180deg);
+}
+
+/* Центр карты */
+.card-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.big-suit {
+  font-size: 24px;
+  opacity: 0.9;
+}
+
+.card.small .big-suit {
+  font-size: 16px;
+}
+
+/* Для картинок (J, Q, K, A) */
+.face-rank {
+  font-size: 12px;
+  font-weight: 900;
+  margin-top: -2px;
+}
+
+.card.small .face-rank {
+  font-size: 8px;
+}
+
+/* Масть в углах */
+.card-corner .rank {
+  font-size: 1.1em;
+  font-weight: 800;
+}
+
+.card-corner .suit {
+  font-size: 0.8em;
+  margin-top: -1px;
+}
+
+.card.small .card-corner .rank {
+  font-size: 0.9em;
+}
+
+.card.small .card-corner .suit {
+  font-size: 0.7em;
+}
+
+/* Анимация появления карт */
+@keyframes dealCard {
+  from { 
+    transform: scale(0.5) rotate(5deg); 
+    opacity: 0; 
+  }
+  to { 
+    transform: scale(1) rotate(0deg); 
+    opacity: 1; 
+  }
+}
+
+.card.face, .card.back {
+  animation: dealCard 0.25s ease-out;
+}
       `}</style>
 
       <div className="table-bg" />
