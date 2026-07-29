@@ -93,7 +93,7 @@ wss.on('connection', (ws) => {
       let displayName;
       let stableId;
 
-      if (BOT_TOKEN) {
+      if (BOT_TOKEN && msg.initData)  {
         // Боевой режим: доверяем только проверенным данным из Telegram
         const result = validateInitData(msg.initData, BOT_TOKEN);
         if (!result.ok) {

@@ -1,28 +1,9 @@
-import { useState } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 
 // ---------------------------------------------------------------------------
 // PokerTable — table UI for up to 6 seats, wired to the real server state
-// shape from src/table.js (getPublicState) and using your generated assets.
-//
-// ASSETS: drop the files from poker-assets.zip into your project's
-// public/assets/poker/ folder (so they're served at /assets/poker/...).
-// If you place them elsewhere, just change ASSET_BASE below.
-//
-// SERVER STATE SHAPE (from server.js -> ws message {type:'state', state, youAre}):
-//   state.street        'preflop'|'flop'|'turn'|'river'|'showdown'|'ended'|null
-//   state.board         ["Ks","9h",...]            <- strings, not objects
-//   state.pots          [{amount, eligiblePlayerIds}]
-//   state.currentBet
-//   state.dealerId      <- added in the table.js patch
-//   state.actionOn      playerId | null
-//   state.players       [{id,name,stack,betThisStreet,folded,allIn,holeCards:["As","Qh"]|["??","??"]|[]}]
-//   state.log, state.result
-//   youAre              your own playerId (top-level, sibling of `state`)
-//
-// This file ships with `useDemoState()` producing that exact shape, so
-// swapping to the real websocket is just replacing it with the actual
-// `state`/`youAre` you get from your ws.onmessage handler — nothing under
-// // ---- render ---- needs to change.
+// shape from src/table.js (getPublicState) via a live WebSocket connection
+// to poker-engine (server.js), running on port 3000.
 // ---------------------------------------------------------------------------
 
 const ASSET_BASE = "/assets/poker";
@@ -40,14 +21,11 @@ const CHIP_IMGS = {
 const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
 const RED_SUITS = new Set(["h", "d"]);
 
-// Server sends cards as "Ks" / "Th" / "??" strings — parse to {rank, suit}.
 function parseCard(str) {
   if (!str || str === "??") return null;
   return { rank: str[0] === "T" ? "10" : str[0], suit: str[1] };
 }
 
-// Pick the chip image whose denomination best represents an amount
-// (purely visual bucketing — the printed number carries the real value).
 function chipImgFor(amount) {
   if (amount >= 100) return CHIP_IMGS[100];
   if (amount >= 25) return CHIP_IMGS[25];
@@ -63,17 +41,16 @@ const SEAT_ANGLES_BY_COUNT = {
   6: [270, 330, 30, 90, 150, 210],
 };
 
-// Ellipse center/radii calibrated to the table-felt.png artwork (the oval
-// rail sits inside a wider frame and is vertically off-center because of
-// the image's drop shadow at the bottom).
-const TABLE_CENTER = { x: 52, y: 43 }; // % of container
-const SEAT_RADIUS = { rx: 45, ry: 37 }; // % of container
+const TABLE_CENTER = { x: 52, y: 43 };
+const SEAT_RADIUS = { rx: 45, ry: 37 };
 
 function seatPosition(angleDeg) {
   const rad = (angleDeg * Math.PI) / 180;
+  let y = TABLE_CENTER.y + SEAT_RADIUS.ry * Math.sin(rad);
+  if (angleDeg === 270) y += 15;
   return {
     left: `${TABLE_CENTER.x + SEAT_RADIUS.rx * Math.cos(rad)}%`,
-    top: `${TABLE_CENTER.y + SEAT_RADIUS.ry * Math.sin(rad)}%`,
+    top: `${y}%`,
   };
 }
 
@@ -85,23 +62,18 @@ function Card({ cardStr, faceDown, small }) {
   if (!card) return <div className={`card empty ${small ? "small" : ""}`} />;
   const isRed = RED_SUITS.has(card.suit);
   const suitSymbol = SUITS[card.suit];
-  const isFaceCard = ['J', 'Q', 'K', 'A'].includes(card.rank);
-  
+  const isFaceCard = ["J", "Q", "K", "A"].includes(card.rank);
+
   return (
     <div className={`card face ${isRed ? "red" : "black"} ${small ? "small" : ""}`}>
-      {/* Верхний левый угол */}
       <div className="card-corner top-left">
         <span className="rank">{card.rank}</span>
         <span className="suit">{suitSymbol}</span>
       </div>
-      
-      {/* Центр карты */}
       <div className="card-center">
         <span className="big-suit">{suitSymbol}</span>
         {isFaceCard && <span className="face-rank">{card.rank}</span>}
       </div>
-      
-      {/* Нижний правый угол */}
       <div className="card-corner bottom-right">
         <span className="rank">{card.rank}</span>
         <span className="suit">{suitSymbol}</span>
@@ -132,7 +104,6 @@ function Seat({ player, isDealer, isYou, isActive, avatarIdx, seatStyle }) {
   const holeCards = player.holeCards || [];
   return (
     <div className={`seat ${isActive ? "active" : ""} ${player.folded ? "folded" : ""}`} style={seatStyle}>
-      {isDealer && <div className="dealer-button" style={{ backgroundImage: `url(${DEALER_IMG})` }} />}
       <div className="hole-cards">
         {holeCards.length === 0
           ? null
@@ -140,7 +111,10 @@ function Seat({ player, isDealer, isYou, isActive, avatarIdx, seatStyle }) {
               <Card key={i} cardStr={isYou ? c : undefined} faceDown={!isYou && c === "??"} small />
             ))}
       </div>
-      <div className="avatar" style={{ backgroundImage: `url(${AVATAR_IMGS[avatarIdx % AVATAR_IMGS.length]})` }} />
+      <div className="avatar-wrap">
+        <div className="avatar" style={{ backgroundImage: `url(${AVATAR_IMGS[avatarIdx % AVATAR_IMGS.length]})` }} />
+        {isDealer && <div className="dealer-button" style={{ backgroundImage: `url(${DEALER_IMG})` }} />}
+      </div>
       <div className="seat-info">
         <span className="seat-name">{player.name}</span>
         <span className="seat-stack">{player.stack}</span>
@@ -155,430 +129,255 @@ function Seat({ player, isDealer, isYou, isActive, avatarIdx, seatStyle }) {
 }
 
 // ---------------------------------------------------------------------------
-// Demo state producer — matches the exact shape server.js broadcasts.
-// Replace this hook with your real ws state once wired up; everything
-// below // ---- render ---- only reads `state` / `youAre`.
+// Live connection to poker-engine (server.js) over WebSocket.
+// In dev (Vite on 5173) the backend lives on a different port (3000), so we
+// point the socket there explicitly. Once you build+deploy through the real
+// server, both are served from the same origin and this still works.
 // ---------------------------------------------------------------------------
-const STAGES = ["preflop", "flop", "turn", "river", "showdown"];
+const isViteDev = location.port === "5173";
+const host = isViteDev ? `${location.hostname}:3000` : location.host;
 
-function useDemoState() {
-  const [stageIdx, setStageIdx] = useState(0);
-  const street = STAGES[stageIdx];
-  const boardCount = { preflop: 0, flop: 3, turn: 4, river: 5, showdown: 5 }[street];
-  const board = ["Ks", "9h", "4d", "Jc", "2h"].slice(0, boardCount);
+function useLiveState() {
+  const [state, setState] = useState(null);
+  const [youAre, setYouAre] = useState(null);
+  const [error, setError] = useState("");
+  const [joined, setJoined] = useState(false);
+  const wsRef = useRef(null);
 
-  const state = {
-    street,
-    board,
-    pots: [{ amount: 340, eligiblePlayerIds: ["you", "igor", "dana", "max", "olya"] }],
-    currentBet: 40,
-    dealerId: "you",
-    actionOn: { preflop: "igor", flop: "dana", turn: "max", river: "olya", showdown: null }[street],
-    players: [
-      { id: "you", name: "Ты", stack: 1260, betThisStreet: 20, folded: false, allIn: false, holeCards: ["As", "Qh"] },
-      { id: "igor", name: "Игорь", stack: 980, betThisStreet: 20, folded: false, allIn: false, holeCards: ["??", "??"] },
-      { id: "dana", name: "Дана", stack: 1540, betThisStreet: 0, folded: street !== "preflop" && street !== "flop", allIn: false, holeCards: ["??", "??"] },
-      null,
-      { id: "max", name: "Макс", stack: 700, betThisStreet: 40, folded: false, allIn: false, holeCards: ["??", "??"] },
-      { id: "olya", name: "Оля", stack: 1120, betThisStreet: 0, folded: true, allIn: false, holeCards: ["??", "??"] },
-    ],
-    log: [],
-    result: null,
-  };
+  const join = useCallback((name) => {
+   const proto = location.protocol === "https:" ? "wss" : "ws";
+const ws = new WebSocket(`${proto}://${host}`);
+    wsRef.current = ws;
 
-  return { state, youAre: "you", advance: () => setStageIdx((i) => (i + 1) % STAGES.length) };
+    ws.onopen = () => {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && tg.initData) {
+        ws.send(JSON.stringify({ type: "join", initData: tg.initData }));
+      } else {
+        ws.send(JSON.stringify({ type: "join", name }));
+      }
+    };
+
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "state") {
+        setState(msg.state);
+        setYouAre(msg.youAre);
+        setJoined(true);
+        setError("");
+      } else if (msg.type === "error") {
+        setError(msg.message);
+      }
+    };
+
+    ws.onclose = () => setJoined(false);
+    ws.onerror = () => setError("Не удалось подключиться к серверу");
+  }, []);
+
+  const send = useCallback((obj) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(obj));
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => wsRef.current && wsRef.current.close();
+  }, []);
+
+  return { state, youAre, error, joined, join, send };
 }
 
+function JoinScreen({ onJoin, error }) {
+  const [name, setName] = useState("");
+  const insideTelegram = !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
+
+  return (
+    <div style={{ maxWidth: 320, margin: "60px auto", textAlign: "center", color: "#f1e9d8", fontFamily: "sans-serif" }}>
+      <h2>Poker Engine</h2>
+      {!insideTelegram && (
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Твоё имя"
+          style={{ padding: 8, fontSize: 16, width: "100%", boxSizing: "border-box", marginBottom: 10 }}
+        />
+      )}
+      <button
+        onClick={() => onJoin(name)}
+        style={{ padding: "10px 20px", fontSize: 16, fontWeight: 700, background: "#d4af37", border: "none", borderRadius: 8, cursor: "pointer" }}
+      >
+        Присоединиться
+      </button>
+      {error && <p style={{ color: "#ff6666", marginTop: 10 }}>{error}</p>}
+    </div>
+  );
+}
+function ResultBanner({ result, players }) {
+  if (!result) return null;
+  const nameFor = (id) => players.find((p) => p.id === id)?.name || id;
+
+  return (
+    <div className="result-banner">
+      {result.showdownHands && (
+        <div className="showdown-hands">
+          {result.showdownHands.map((h) => (
+            <div key={h.id} className="showdown-hand">
+              <span className="sh-name">{h.name}</span>
+              <span className="sh-combo">{h.hand}</span>
+              <span className="sh-cards">
+                {h.cards.map((c, i) => (
+                  <Card key={i} cardStr={`${c.rank}${c.suit}`} small />
+                ))}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="winners-line">
+        {result.winners.map((w) => `${nameFor(w.id)} +${w.amount}`).join(", ")}
+      </div>
+    </div>
+  );
+}
 export default function PokerTable() {
-  const { state, youAre, advance } = useDemoState();
+  const { state, youAre, error, joined, join, send } = useLiveState();
+  const [raiseAmount, setRaiseAmount] = useState(10);
+
+  if (!joined || !state) {
+    return <JoinScreen onJoin={join} error={error} />;
+  }
+
   const seatCount = 6;
   const angles = SEAT_ANGLES_BY_COUNT[seatCount];
-  const potTotal = state.pots.reduce((sum, p) => sum + p.amount, 0);
+  const seats = [...state.players];
+  while (seats.length < seatCount) seats.push(null);
+  const potTotal = (state.pots || []).reduce((sum, p) => sum + p.amount, 0);
+  const isMyTurn = state.actionOn === youAre;
 
   return (
     <div className="table-wrap">
       <style>{`
-        :root {
-          --gold: #d4af37;
-          --cream: #f1e9d8;
-          --red: #c0392b;
-        }
-        .table-wrap {
-          position: relative;
-          width: 100%;
-          max-width: 520px;
-          aspect-ratio: 3 / 2;
-          margin: 0 auto 40px auto;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-          color: var(--cream);
-          box-sizing: border-box;
-        }
-        .table-bg {
-          position: absolute;
-          inset: 0;
-          background-image: url(${TABLE_IMG});
-          background-size: contain;
-          background-repeat: no-repeat;
-          background-position: center;
-        }
-        .center {
-          position: absolute;
-          left: ${TABLE_CENTER.x}%;
-          top: ${TABLE_CENTER.y}%;
-          transform: translate(-50%, -50%);
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 6px;
-        }
-        .board-cards {
-          display: flex;
-          gap: 4px;
-          min-height: 54px;
-        }
-        .pot-label {
-          font-size: 11px;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          opacity: 0.85;
-          text-shadow: 0 1px 2px rgba(0,0,0,0.8);
-        }
-        .pot-value {
-          font-variant-numeric: tabular-nums;
-          font-size: 15px;
-          font-weight: 700;
-          color: var(--gold);
-          text-shadow: 0 1px 2px rgba(0,0,0,0.8);
-        }
-/* ===== КАРТЫ - ОБНОВЛЕННЫЕ ===== */
-.card {
-  width: 44px;
-  height: 62px;
-  border-radius: 5px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 13px;
-  line-height: 1;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.4);
-  position: relative; /* ВАЖНО: для позиционирования углов */
-  background: linear-gradient(145deg, #fdfaf3, #f0ece4);
-  border: 1.5px solid var(--gold);
-}
-
-.card.small {
-  width: 30px;
-  height: 42px;
-  font-size: 9px;
-}
-
-.card.face.red {
-  color: #d32f2f;
-}
-
-.card.face.black {
-  color: #1a1a1a;
-}
-
-/* Углы карты */
-.card-corner {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  line-height: 1;
-  font-weight: 700;
-  font-size: 10px;
-}
-
-.card.small .card-corner {
-  font-size: 7px;
-}
-
-.card-corner.top-left {
-  top: 3px;
-  left: 4px;
-}
-
-.card-corner.bottom-right {
-  bottom: 3px;
-  right: 4px;
-  transform: rotate(180deg);
-}
-
-/* Центр карты */
-.card-center {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-
-.big-suit {
-  font-size: 28px;
-  opacity: 0.9;
-}
-
-.card.small .big-suit {
-  font-size: 18px;
-}
-
-/* Для картинок (J, Q, K, A) */
-.face-rank {
-  font-size: 14px;
-  font-weight: 900;
-  margin-top: -2px;
-}
-
-.card.small .face-rank {
-  font-size: 9px;
-}
-
-/* Масть в углах */
-.card-corner .rank {
-  font-size: 1.1em;
-  font-weight: 800;
-}
-
-.card-corner .suit {
-  font-size: 0.8em;
-  margin-top: -1px;
-}
-
-.card.small .card-corner .rank {
-  font-size: 0.9em;
-}
-
-.card.small .card-corner .suit {
-  font-size: 0.7em;
-}
-
-/* Анимация появления карт */
-@keyframes dealCard {
-  from { 
-    transform: scale(0.5) rotate(5deg); 
-    opacity: 0; 
-  }
-  to { 
-    transform: scale(1) rotate(0deg); 
-    opacity: 1; 
-  }
-}
-
-.card.face, .card.back {
-  animation: dealCard 0.25s ease-out;
-}
+        :root { --gold: #d4af37; --cream: #f1e9d8; --red: #c0392b; }
+        .table-wrap { position: relative; width: 100%; max-width: 520px; padding-top: 70px; margin: 0 auto 90px auto; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--cream); box-sizing: border-box; }
+        .table-inner { position: relative; width: 100%; aspect-ratio: 3 / 2; }
+        .table-bg { position: absolute; inset: 0; background-image: url(${TABLE_IMG}); background-size: contain; background-repeat: no-repeat; background-position: center; }
+        .center { position: absolute; left: ${TABLE_CENTER.x}%; top: ${TABLE_CENTER.y}%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+        .board-cards { display: flex; gap: 4px; min-height: 54px; }
+        .pot-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.85; text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
+        .pot-value { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 700; color: var(--gold); text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
+        .card { width: 44px; height: 62px; border-radius: 5px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; line-height: 1; box-shadow: 0 2px 4px rgba(0,0,0,0.4); position: relative; background: linear-gradient(145deg, #fdfaf3, #f0ece4); border: 1.5px solid var(--gold); }
+        .card.small { width: 30px; height: 42px; font-size: 9px; }
+        .card.face.red { color: #d32f2f; }
+        .card.face.black { color: #1a1a1a; }
+        .card-corner { position: absolute; display: flex; flex-direction: column; align-items: center; line-height: 1; font-weight: 700; font-size: 10px; }
+        .card.small .card-corner { font-size: 7px; }
+        .card-corner.top-left { top: 3px; left: 4px; }
+        .card-corner.bottom-right { bottom: 3px; right: 4px; transform: rotate(180deg); }
+        .card-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        .big-suit { font-size: 28px; opacity: 0.9; }
+        .card.small .big-suit { font-size: 18px; }
+        .face-rank { font-size: 14px; font-weight: 900; margin-top: -2px; }
+        .card.small .face-rank { font-size: 9px; }
+        .card-corner .rank { font-size: 1.1em; font-weight: 800; }
+        .card-corner .suit { font-size: 0.8em; margin-top: -1px; }
+        .card.small .card-corner .rank { font-size: 0.9em; }
+        .card.small .card-corner .suit { font-size: 0.7em; }
+        @keyframes dealCard { from { transform: scale(0.5) rotate(5deg); opacity: 0; } to { transform: scale(1) rotate(0deg); opacity: 1; } }
+        .card.face, .card.back { animation: dealCard 0.25s ease-out; }
+        .card.back { background-image: url(${CARD_BACK_IMG}); background-size: contain; background-position: center; background-repeat: no-repeat; border: 1.5px solid var(--gold); background-color: #0b3d24; }
         .card.empty { background: rgba(255,255,255,0.06); border: 1px dashed rgba(255,255,255,0.15); }
-        .seat {
-          position: absolute;
-          transform: translate(-50%, -50%);
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 3px;
-          width: 78px;
-        }
-        .seat.active .avatar {
-          box-shadow: 0 0 0 3px var(--gold), 0 0 14px 2px rgba(212,175,55,0.7);
-        }
+        .seat { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 3px; width: 78px; }
+        .seat.active .avatar { box-shadow: 0 0 0 3px var(--gold), 0 0 14px 2px rgba(212,175,55,0.7); }
         .seat.folded { opacity: 0.4; }
         .empty-seat .seat-label { font-size: 10px; opacity: 0.7; text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
-        .avatar {
-          width: 36px;
-          height: 36px;
-          border-radius: 50%;
-          background-color: #333;
-          background-size: cover;
-          background-position: center top;
-          border: 1px solid rgba(255,255,255,0.2);
-        }
+        .avatar { width: 36px; height: 36px; border-radius: 50%; background-color: #333; background-size: cover; background-position: center top; border: 1px solid rgba(255,255,255,0.2); }
         .avatar.empty { background-color: transparent; border: 1px dashed rgba(255,255,255,0.3); }
         .hole-cards { display: flex; gap: 2px; min-height: 31px; }
         .seat-info { display: flex; flex-direction: column; align-items: center; line-height: 1.1; }
         .seat-name { font-size: 10px; opacity: 0.9; text-shadow: 0 1px 2px rgba(0,0,0,0.9); }
         .seat-stack { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--gold); text-shadow: 0 1px 2px rgba(0,0,0,0.9); }
-        .dealer-button {
-          position: absolute;
-          top: -8px;
-          right: -4px;
-          width: 18px;
-          height: 18px;
-          border-radius: 50%;
-          background-size: cover;
-          background-position: center;
-          box-shadow: 0 1px 3px rgba(0,0,0,0.6);
-        }
+        .avatar-wrap { position: relative; }
+        .dealer-button { position: absolute; bottom: -2px; right: -6px; width: 18px; height: 18px; border-radius: 50%; background-size: cover; background-position: center; box-shadow: 0 1px 3px rgba(0,0,0,0.6); border: 1px solid var(--gold); }
         .seat-bet { margin-top: 2px; }
         .chipstack { display: flex; align-items: center; gap: 4px; }
         .chip { width: 16px; height: 16px; border-radius: 50%; background-size: cover; background-position: center; }
         .chip-amount { font-size: 10px; font-variant-numeric: tabular-nums; opacity: 0.95; text-shadow: 0 1px 2px rgba(0,0,0,0.9); }
-        .stage-label {
-          position: absolute;
-          top: 4%;
-          left: 50%;
-          transform: translateX(-50%);
-          font-size: 10px;
-          letter-spacing: 0.1em;
-          text-transform: uppercase;
-          opacity: 0.7;
-        }
-        .controls {
-          position: absolute;
-          bottom: -34px;
-          left: 50%;
-          transform: translateX(-50%);
-          display: flex;
-          gap: 8px;
-        }
-        .btn {
-          padding: 8px 14px;
-          border-radius: 8px;
-          border: none;
-          font-size: 12px;
-          font-weight: 700;
-          cursor: pointer;
-          background: var(--gold);
-          color: #1a1a1a;
-        }
+        .stage-label { position: absolute; top: 4%; left: 50%; transform: translateX(-50%); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.7; }
+        .controls { position: absolute; bottom: -34px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; width: 90%; }
+        .btn { padding: 8px 14px; border-radius: 8px; border: none; font-size: 12px; font-weight: 700; cursor: pointer; background: var(--gold); color: #1a1a1a; }
         .btn:active { transform: translateY(1px); }
-        /* Добавь это в конец блока <style> */
-
-/* Углы карты */
-.card-corner {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  line-height: 1;
-  font-weight: 700;
-  font-size: 10px;
-}
-
-.card.small .card-corner {
-  font-size: 7px;
-}
-
-.card-corner.top-left {
-  top: 3px;
-  left: 4px;
-}
-
-.card-corner.bottom-right {
-  bottom: 3px;
-  right: 4px;
-  transform: rotate(180deg);
-}
-
-/* Центр карты */
-.card-center {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-
-.big-suit {
-  font-size: 24px;
-  opacity: 0.9;
-}
-
-.card.small .big-suit {
-  font-size: 16px;
-}
-
-/* Для картинок (J, Q, K, A) */
-.face-rank {
-  font-size: 12px;
-  font-weight: 900;
-  margin-top: -2px;
-}
-
-.card.small .face-rank {
-  font-size: 8px;
-}
-
-/* Масть в углах */
-.card-corner .rank {
-  font-size: 1.1em;
-  font-weight: 800;
-}
-
-.card-corner .suit {
-  font-size: 0.8em;
-  margin-top: -1px;
-}
-
-.card.small .card-corner .rank {
-  font-size: 0.9em;
-}
-
-.card.small .card-corner .suit {
-  font-size: 0.7em;
-}
-
-/* Анимация появления карт */
-@keyframes dealCard {
-  from { 
-    transform: scale(0.5) rotate(5deg); 
-    opacity: 0; 
-  }
-  to { 
-    transform: scale(1) rotate(0deg); 
-    opacity: 1; 
-  }
-}
-
-.card.face, .card.back {
-  animation: dealCard 0.25s ease-out;
-}
+        .err-box { color: #ff6666; text-align: center; margin-top: 40px; font-size: 13px; }
+        .result-banner { position: absolute; bottom: 6%; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.75); border: 1px solid var(--gold); border-radius: 10px; padding: 8px 14px; text-align: center; max-width: 90%; }
+.showdown-hands { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.showdown-hand { display: flex; align-items: center; gap: 6px; justify-content: center; font-size: 11px; }
+.sh-combo { color: var(--gold); font-weight: 700; }
+.sh-cards { display: flex; gap: 2px; }
+.winners-line { font-weight: 700; color: var(--gold); font-size: 13px; }
       `}</style>
 
-      <div className="table-bg" />
-      <div className="stage-label">{state.street}</div>
+      <div className="table-inner">
+        <div className="table-bg" />
+        <div className="stage-label">{state.street || "ожидание"}</div>
 
-      {angles.map((angle, i) => {
-        const player = state.players[i];
-        return (
-          <Seat
-            key={i}
-            player={player}
-            isDealer={!!player && player.id === state.dealerId}
-            isYou={!!player && player.id === youAre}
-            isActive={!!player && player.id === state.actionOn}
-            avatarIdx={i}
-            seatStyle={seatPosition(angle)}
-          />
-        );
-      })}
+        {angles.map((angle, i) => {
+          const player = seats[i];
+          return (
+            <Seat
+              key={i}
+              player={player}
+              isDealer={!!player && player.id === state.dealerId}
+              isYou={!!player && player.id === youAre}
+              isActive={!!player && player.id === state.actionOn}
+              avatarIdx={i}
+              seatStyle={seatPosition(angle)}
+            />
+          );
+        })}
 
-      <div className="center">
-        <div className="board-cards">
-          {state.board.map((c, i) => (
-            <Card key={i} cardStr={c} />
-          ))}
-          {Array.from({ length: 5 - state.board.length }).map((_, i) => (
-            <Card key={`empty-${i}`} />
-          ))}
+        <div className="center">
+          <div className="board-cards">
+            {(state.board || []).map((c, i) => (
+              <Card key={i} cardStr={c} />
+            ))}
+            {Array.from({ length: 5 - (state.board || []).length }).map((_, i) => (
+              <Card key={`empty-${i}`} />
+            ))}
+          </div>
+          <div className="pot-label">Банк</div>
+          <div className="pot-value">{potTotal}</div>
         </div>
-        <div className="pot-label">Банк</div>
-        <div className="pot-value">{potTotal}</div>
       </div>
+      {state.street === "ended" && <ResultBanner result={state.result} players={state.players} />}
 
       <div className="controls">
-        <button className="btn" onClick={advance}>
-          Далее ({STAGES[(STAGES.indexOf(state.street) + 1) % STAGES.length]})
-        </button>
+        {!state.street || state.street === "ended" ? (
+          <button className="btn" onClick={() => send({ type: "start" })}>
+            Начать раздачу
+          </button>
+        ) : null}
+        {state.street === "showdown" && (
+          <button className="btn" onClick={() => send({ type: "nextHand" })}>
+            Следующая раздача
+          </button>
+        )}
+        {isMyTurn && (
+          <>
+            <button className="btn" onClick={() => send({ type: "action", action: "fold" })}>Фолд</button>
+            <button className="btn" onClick={() => send({ type: "action", action: "check" })}>Чек</button>
+            <button className="btn" onClick={() => send({ type: "action", action: "call" })}>Колл</button>
+            <input
+              type="number"
+              value={raiseAmount}
+              onChange={(e) => setRaiseAmount(Number(e.target.value))}
+              style={{ width: 60 }}
+            />
+            <button className="btn" onClick={() => send({ type: "action", action: "raise", amount: raiseAmount })}>Рейз</button>
+            <button className="btn" onClick={() => send({ type: "action", action: "allin" })}>Олл-ин</button>
+          </>
+        )}
       </div>
+
+      {error && <div className="err-box">{error}</div>}
     </div>
   );
 }
